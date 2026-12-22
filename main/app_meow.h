@@ -27,6 +27,9 @@
 #define APP_MEOW_BED_HOUR        21
 #define APP_MEOW_WAKE_HOUR       8
 #define APP_MEOW_MAGIC           0x314F454Du /* MEO1 */
+#define APP_MEOW_MAGIC_TAMA      0x31414D54u /* TMA1, Tamagotchi 旧档 */
+#define APP_MEOW_BAK_MAGIC       0x4B41424Du /* MBAK */
+#define APP_MEOW_BAK_VER         1u
 #define APP_MEOW_VER             10u
 #define APP_MEOW_VER9            9u
 #define APP_MEOW_VER8            8u
@@ -208,6 +211,16 @@ typedef struct {
 } app_meow_t;
 
 typedef struct {
+    uint32_t magic;
+    uint32_t ver;
+    int32_t play;
+    int32_t rhy;
+    int32_t run;
+    int32_t mat;
+    app_meow_t pet;
+} app_meow_bak_t;
+
+typedef struct {
     uint8_t stage;
     uint8_t hunger;
     uint8_t happy;
@@ -229,6 +242,10 @@ void app_meow_wipe(app_meow_t *p, uint32_t now_sec, uint8_t rng);
 bool app_meow_valid(const app_meow_t *p);
 /* 读 NVS blob。支持 v2 的 32 字节、v3 的 37 字节、v4 的 44 种背包、v5 的 8 位数量。 */
 bool app_meow_import(app_meow_t *p, const void *raw, size_t n);
+bool app_meow_bak_pack(void *out, size_t n, const app_meow_t *p,
+                       int play, int rhy, int run, int mat);
+bool app_meow_bak_unpack(app_meow_t *p, const void *raw, size_t n,
+                         int *play, int *rhy, int *run, int *mat);
 uint16_t app_meow_inv(const app_meow_t *p, int good);
 uint8_t app_meow_dur(const app_meow_t *p, int good);
 int app_meow_give(app_meow_t *p, int good, int n);

@@ -15,6 +15,7 @@
 #include "ui_pixel.h"
 
 #include "esp_log.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 
 static const char *TAG = "main";
@@ -35,6 +36,7 @@ void app_main(void)
 
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGE(TAG, "NVS 损坏,擦除后宠物进度会丢失");
         nvs_flash_erase();
         nvs_flash_init();
     }
@@ -57,6 +59,18 @@ void app_main(void)
     s_ok[3] = (bsp_battery_init() == ESP_OK);
     s_ok[4] = (bsp_wifi_init() == ESP_OK);
     app_meow_link_prepare();
+    /* 未写过开关时默认关 BLE,拜访/对战再开,避免开机拉起协议栈。 */
+    {
+        nvs_handle_t h;
+        uint8_t v = 0;
+        if (nvs_open("bsp_ble", NVS_READWRITE, &h) == ESP_OK) {
+            if (nvs_get_u8(h, "en", &v) != ESP_OK) {
+                nvs_set_u8(h, "en", 0);
+                nvs_commit(h);
+            }
+            nvs_close(h);
+        }
+    }
     s_ok[5] = (bsp_ble_init() == ESP_OK);
 
     app_prefs_load();

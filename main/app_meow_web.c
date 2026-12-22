@@ -13,6 +13,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -35,13 +37,16 @@ static const char PAGE[] =
     "#ok{min-height:1.4em;color:#5C9A3A}"
     "</style>"
     "<main><h1>Meow</h1><p id=st></p>"
-    "<form method=post action=/t>"
+    "<form method=post action=/t id=tf>"
     "<textarea name=t id=t></textarea>"
     "<button type=submit>Send</button></form>"
+    "<p id=bak hidden><a id=dl href=/save>Download</a></p>"
+    "<form id=rf hidden><input type=file id=f>"
+    "<button type=submit>Restore</button></form>"
     "<p id=ok></p></main>"
     "<script>"
     "let T={ok:'Sent',fail:'Failed'};"
-    "const f=document.querySelector('form');"
+    "const f=document.getElementById('tf');"
     "const el=document.getElementById('t');"
     "let composing=false;"
     "el.addEventListener('compositionstart',()=>composing=true);"
@@ -58,14 +63,27 @@ static const char PAGE[] =
     "document.getElementById('ok').textContent=r.ok?T.ok:T.fail;"
     "}catch(err){document.getElementById('ok').textContent=T.fail;}"
     "};"
+    "document.getElementById('rf').onsubmit=async e=>{"
+    "e.preventDefault();"
+    "const file=document.getElementById('f').files[0];"
+    "if(!file)return;"
+    "try{"
+    "const r=await fetch('/save',{method:'POST',body:file});"
+    "document.getElementById('ok').textContent=r.ok?T.ok:T.fail;"
+    "}catch(err){document.getElementById('ok').textContent=T.fail;}"
+    "};"
     "async function st(){try{"
     "const j=await(await fetch('/s')).json();"
     "document.documentElement.lang=j.lang||'en';"
     "T.ok=j.ok;T.fail=j.fail;"
-    "document.querySelector('button').textContent=j.send;"
+    "document.querySelector('#tf button').textContent=j.send;"
     "document.getElementById('t').placeholder=j.ph;"
     "document.getElementById('st').textContent=j.field?"
     "j.busy.replace('%s',j.field):j.idle;"
+    "const bak=j.mode==='bak', rst=j.mode==='rst';"
+    "f.hidden=bak||rst;"
+    "document.getElementById('bak').hidden=!bak;"
+    "document.getElementById('rf').hidden=!rst;"
     "}catch(e){}}"
     "st();setInterval(st,2000);"
     "</script>";
@@ -81,6 +99,13 @@ static bool s_fresh;
 static char *s_buf;
 static size_t s_cap;
 static void (*s_refresh)(void);
+static int s_save_mode;
+static size_t (*s_export)(void *buf, size_t n);
+static bool (*s_import)(const void *buf, size_t n);
+static void (*s_save_refresh)(void);
+static uint8_t s_save_in[256];
+static size_t s_save_n;
+static bool s_save_have;
 
 static lv_obj_t *s_qr_box, *s_qr_title, *s_qr_draw, *s_qr_url, *s_qr_hint;
 static QRCode s_qr;
@@ -238,18 +263,29 @@ static esp_err_t send_status(httpd_req_t *req)
 {
     char json[512];
     xSemaphoreTake(s_mu, portMAX_DELAY);
-    const char *f = (s_buf && s_cap) ? app_str(APP_STR_MEOW_NAME) : "";
+    const char *f = "";
+    const char *mode = "";
+    if (s_save_mode == 1) {
+        f = app_str(APP_STR_MEOW_BACKUP);
+        mode = "bak";
+    } else if (s_save_mode == 2) {
+        f = app_str(APP_STR_MEOW_RESTORE);
+        mode = "rst";
+    } else if (s_buf && s_cap) {
+        f = app_str(APP_STR_MEOW_NAME);
+    }
     snprintf(json, sizeof(json),
              "{\"lang\":\"%s\",\"field\":\"%s\",\"idle\":\"%s\","
              "\"busy\":\"%s\",\"send\":\"%s\",\"ph\":\"%s\","
-             "\"ok\":\"%s\",\"fail\":\"%s\"}",
+             "\"ok\":\"%s\",\"fail\":\"%s\",\"mode\":\"%s\"}",
              app_lang_html(), f,
              app_str(APP_STR_WEB_NO_PAGE),
              app_str(APP_STR_WEB_BUSY),
              app_str(APP_STR_WEB_SEND),
              app_str(APP_STR_WEB_PLACEHOLDER),
              app_str(APP_STR_WEB_SENT),
-             app_str(APP_STR_WEB_FAIL));
+             app_str(APP_STR_WEB_FAIL),
+             mode);
     xSemaphoreGive(s_mu);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -289,6 +325,58 @@ static esp_err_t recv_text(httpd_req_t *req)
     return httpd_resp_sendstr(req, "ok");
 }
 
+static esp_err_t send_save(httpd_req_t *req)
+{
+    uint8_t buf[256];
+    size_t n = 0;
+    size_t (*exp)(void *buf, size_t n);
+
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    exp = (s_save_mode == 1) ? s_export : NULL;
+    xSemaphoreGive(s_mu);
+    if (!exp) {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no save");
+        return ESP_FAIL;
+    }
+    n = exp(buf, sizeof(buf));
+    if (!n) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "save");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Content-Disposition",
+                       "attachment; filename=meow.bak");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, (const char *)buf, n);
+}
+
+static esp_err_t recv_save(httpd_req_t *req)
+{
+    int total = req->content_len;
+    int got = 0;
+    uint8_t raw[256];
+
+    if (s_save_mode != 2 || total <= 0 || total > (int)sizeof(raw)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad save");
+        return ESP_FAIL;
+    }
+    while (got < total) {
+        int n = httpd_req_recv(req, (char *)raw + got, (size_t)(total - got));
+        if (n <= 0) {
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "recv");
+            return ESP_FAIL;
+        }
+        got += n;
+    }
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    memcpy(s_save_in, raw, (size_t)got);
+    s_save_n = (size_t)got;
+    s_save_have = true;
+    xSemaphoreGive(s_mu);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    return httpd_resp_sendstr(req, "ok");
+}
+
 static const httpd_uri_t URI_ROOT = {
     .uri = "/", .method = HTTP_GET, .handler = send_html,
 };
@@ -300,6 +388,12 @@ static const httpd_uri_t URI_POST = {
 };
 static const httpd_uri_t URI_FORM = {
     .uri = "/", .method = HTTP_POST, .handler = recv_text,
+};
+static const httpd_uri_t URI_SAVE_GET = {
+    .uri = "/save", .method = HTTP_GET, .handler = send_save,
+};
+static const httpd_uri_t URI_SAVE_POST = {
+    .uri = "/save", .method = HTTP_POST, .handler = recv_save,
 };
 
 static void server_start(void)
@@ -327,6 +421,8 @@ static void server_start(void)
     httpd_register_uri_handler(s_httpd, &URI_STATUS);
     httpd_register_uri_handler(s_httpd, &URI_POST);
     httpd_register_uri_handler(s_httpd, &URI_FORM);
+    httpd_register_uri_handler(s_httpd, &URI_SAVE_GET);
+    httpd_register_uri_handler(s_httpd, &URI_SAVE_POST);
     bsp_wifi_ps_hold();
     char ip[20] = { 0 };
     bsp_wifi_ip(ip, sizeof(ip));
@@ -400,6 +496,24 @@ void app_meow_web_clear_target(void)
     xSemaphoreGive(s_mu);
 }
 
+void app_meow_web_set_save(int mode,
+                           size_t (*export_fn)(void *buf, size_t n),
+                           bool (*import_fn)(const void *buf, size_t n),
+                           void (*refresh)(void))
+{
+    if (!s_mu) return;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    s_save_mode = mode;
+    s_export = export_fn;
+    s_import = import_fn;
+    s_save_refresh = refresh;
+    if (mode == 0) {
+        s_save_have = false;
+        s_save_n = 0;
+    }
+    xSemaphoreGive(s_mu);
+}
+
 void app_meow_web_qr_open(void)
 {
     if (!s_qr_box) return;
@@ -443,9 +557,14 @@ void app_meow_web_poll(void)
     bool have = s_have && s_pending[0];
     bool target = s_buf && s_cap;
     bool fresh = s_fresh;
+    bool save_have = s_save_have && s_save_mode == 2 && s_import;
     char next[161];
+    uint8_t save_buf[256];
+    size_t save_n = 0;
     next[0] = 0;
     void (*refresh)(void) = s_refresh;
+    void (*save_refresh)(void) = s_save_refresh;
+    bool (*import_fn)(const void *buf, size_t n) = s_import;
     char *buf = s_buf;
     size_t cap = s_cap;
     if (have && target) {
@@ -454,8 +573,21 @@ void app_meow_web_poll(void)
         s_pending[0] = 0;
         s_fresh = false;
     }
+    if (save_have) {
+        memcpy(save_buf, s_save_in, s_save_n);
+        save_n = s_save_n;
+        s_save_have = false;
+        s_save_n = 0;
+    }
     xSemaphoreGive(s_mu);
 
+    if (save_have && import_fn) {
+        bool ok = import_fn(save_buf, save_n);
+        if (s_qr_shown) app_meow_web_qr_close();
+        if (ok && save_refresh) save_refresh();
+        if (ok) app_tone_play((int)app_prefs()->tone_msg);
+        return;
+    }
     if (!have || !target) return;
     ui_pixel_utf8_copy(buf, cap, next);
     if (s_qr_shown) app_meow_web_qr_close();

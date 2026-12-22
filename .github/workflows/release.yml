@@ -1,6 +1,7 @@
 # 按 ota/channel（与 git 分支一致）发对应固件。
 # 标签形如 demo-meow-v0.2.0，只回写本通道分支上的 ota/<channel>/latest.json。
-# 发两份：*.bin 是 OTA 应用分区（设备更新只拉这份）；*-factory.bin 是 0x0 整片。
+# 发三份：*.bin 是 OTA 应用分区；*-factory.bin 是 0x0 整片（会盖掉 NVS）；
+# *-keep-nvs.hex 只写引导/分区表/otadata/应用，保留 0x9000 宠物档。
 # latest.json 的 url 走 jsDelivr（国内快），并回写 ota/<channel> 下的应用分区 bin。
 # 不要每个提交都发版。
 name: Release firmware
@@ -71,6 +72,7 @@ jobs:
           echo "tag=${SLUG}-v${V}" >> "$GITHUB_OUTPUT"
           echo "bin=FoloToy-AI-Passport-${SLUG}.bin" >> "$GITHUB_OUTPUT"
           echo "factory=FoloToy-AI-Passport-${SLUG}-factory.bin" >> "$GITHUB_OUTPUT"
+          echo "keepnvs=FoloToy-AI-Passport-${SLUG}-keep-nvs.hex" >> "$GITHUB_OUTPUT"
 
       - name: Build
         uses: espressif/esp-idf-ci-action@v1
@@ -87,6 +89,12 @@ jobs:
             0x8000 build/partition_table/partition-table.bin
             0xf000 build/ota_data_initial.bin
             0x20000 build/FoloToy-AI-Passport.bin
+            && python tools/keep_nvs_hex.py
+            -o build/FoloToy-AI-Passport-keep-nvs.hex
+            0x0 build/bootloader/bootloader.bin
+            0x8000 build/partition_table/partition-table.bin
+            0xf000 build/ota_data_initial.bin
+            0x20000 build/FoloToy-AI-Passport.bin
 
       - name: Hash images
         id: man
@@ -94,21 +102,28 @@ jobs:
           set -euo pipefail
           APP=build/FoloToy-AI-Passport.bin
           FAC=build/FoloToy-AI-Passport-factory.bin
+          HEX=build/FoloToy-AI-Passport-keep-nvs.hex
           test -f "$APP"
           test -f "$FAC"
+          test -f "$HEX"
           DIST="${RUNNER_TEMP}/fw"
           mkdir -p "$DIST"
           APP_SHA=$(sha256sum "$APP" | awk '{print $1}')
           APP_SIZE=$(stat -c%s "$APP")
           FAC_SHA=$(sha256sum "$FAC" | awk '{print $1}')
           FAC_SIZE=$(stat -c%s "$FAC")
+          HEX_SHA=$(sha256sum "$HEX" | awk '{print $1}')
+          HEX_SIZE=$(stat -c%s "$HEX")
           echo "sha=$APP_SHA" >> "$GITHUB_OUTPUT"
           echo "size=$APP_SIZE" >> "$GITHUB_OUTPUT"
           echo "factory_sha=$FAC_SHA" >> "$GITHUB_OUTPUT"
           echo "factory_size=$FAC_SIZE" >> "$GITHUB_OUTPUT"
+          echo "keepnvs_sha=$HEX_SHA" >> "$GITHUB_OUTPUT"
+          echo "keepnvs_size=$HEX_SIZE" >> "$GITHUB_OUTPUT"
           echo "dist=$DIST" >> "$GITHUB_OUTPUT"
           cp "$APP" "$DIST/${{ steps.ver.outputs.bin }}"
           cp "$FAC" "$DIST/${{ steps.ver.outputs.factory }}"
+          cp "$HEX" "$DIST/${{ steps.ver.outputs.keepnvs }}"
 
       - name: Write latest.json
         env:
@@ -117,15 +132,19 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
           BIN: ${{ steps.ver.outputs.bin }}
           FACTORY: ${{ steps.ver.outputs.factory }}
+          KEEPNVS: ${{ steps.ver.outputs.keepnvs }}
           SHA: ${{ steps.man.outputs.sha }}
           SIZE: ${{ steps.man.outputs.size }}
           FACTORY_SHA: ${{ steps.man.outputs.factory_sha }}
           FACTORY_SIZE: ${{ steps.man.outputs.factory_size }}
+          KEEPNVS_SHA: ${{ steps.man.outputs.keepnvs_sha }}
+          KEEPNVS_SIZE: ${{ steps.man.outputs.keepnvs_size }}
           DIST: ${{ steps.man.outputs.dist }}
         run: |
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
           URL="https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@${CHANNEL}/ota/${CHANNEL}/${BIN}"
           FACTORY_URL="${BASE}/${FACTORY}"
+          KEEPNVS_URL="${BASE}/${KEEPNVS}"
           printf '%s\n' \
             '{' \
             "  \"channel\": \"${CHANNEL}\"," \
@@ -135,7 +154,10 @@ jobs:
             "  \"size\": ${SIZE}," \
             "  \"factory_url\": \"${FACTORY_URL}\"," \
             "  \"factory_sha256\": \"${FACTORY_SHA}\"," \
-            "  \"factory_size\": ${FACTORY_SIZE}" \
+            "  \"factory_size\": ${FACTORY_SIZE}," \
+            "  \"keep_nvs_url\": \"${KEEPNVS_URL}\"," \
+            "  \"keep_nvs_sha256\": \"${KEEPNVS_SHA}\"," \
+            "  \"keep_nvs_size\": ${KEEPNVS_SIZE}" \
             '}' > "${DIST}/latest.json"
           cat "${DIST}/latest.json"
 
@@ -148,6 +170,7 @@ jobs:
           files: |
             ${{ steps.man.outputs.dist }}/${{ steps.ver.outputs.bin }}
             ${{ steps.man.outputs.dist }}/${{ steps.ver.outputs.factory }}
+            ${{ steps.man.outputs.dist }}/${{ steps.ver.outputs.keepnvs }}
             ${{ steps.man.outputs.dist }}/latest.json
 
       - name: Point this channel on its branch

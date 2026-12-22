@@ -81,6 +81,10 @@ int main(void)
     assert(strstr(app_str(APP_STR_MEOW_MAT_HINT), "确定选中交换") != NULL);
     assert(strcmp(app_str(APP_STR_MEOW_HOLD_BACK), "长按确定全局返回") == 0);
     assert(strcmp(app_str(APP_STR_MEOW_WIPE), "重置游戏") == 0);
+    assert(strcmp(app_str(APP_STR_MEOW_BACKUP), "备份") == 0);
+    assert(strcmp(app_str(APP_STR_MEOW_RESTORE), "恢复") == 0);
+    assert(strstr(app_str(APP_STR_MEOW_NAME_HINT), "扫码") != NULL);
+    assert(strstr(app_str(APP_STR_MEOW_WIPE_ASK), "确定") != NULL);
     assert(strcmp(app_str(APP_STR_BEDTIME), "入睡") == 0);
     assert(strcmp(app_str(APP_STR_WAKE), "起床") == 0);
     assert(strcmp(app_str(APP_STR_PET_HOURS), "睡觉时段") == 0);

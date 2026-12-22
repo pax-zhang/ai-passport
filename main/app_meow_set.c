@@ -6,6 +6,7 @@
 #include "app_time.h"
 #include "app_tone.h"
 #include "app_ui.h"
+#include "app_meow_web.h"
 #include "bsp_ble.h"
 #include "bsp_display.h"
 #include "bsp_wifi.h"
@@ -269,6 +270,7 @@ static const char *ota_err_str(void)
     case APP_OTA_E_WIFI: return app_str(APP_STR_MEOW_NEED_WIFI);
     case APP_OTA_E_LOWBAT: return app_str(APP_STR_OTA_LOWBAT);
     case APP_OTA_E_HASH: return app_str(APP_STR_OTA_HASH);
+    case APP_OTA_E_SLOT: return app_str(APP_STR_OTA_SLOT);
     case APP_OTA_E_CANCEL: return app_str(APP_STR_OTA_FAIL);
     case APP_OTA_E_PARSE:
     case APP_OTA_E_NET: return app_str(APP_STR_OTA_NET);
@@ -343,7 +345,7 @@ static void paint(void)
             snprintf(conn, sizeof(conn), app_str(APP_STR_CONNECTING), bsp_wifi_ssid());
             hint = conn;
         }
-        else if (s_wifi_view == WIFI_KB) hint = app_str(APP_STR_HOLD_SKIP);
+        else if (s_wifi_view == WIFI_KB) hint = app_str(APP_STR_QR);
         else if (bsp_wifi_state() == BSP_WIFI_FAILED) hint = app_str(APP_STR_FAIL_PASS);
         else hint = app_str(APP_STR_OK_CHOOSE);
         paint_wifi(body, sizeof(body));
@@ -464,6 +466,7 @@ static void wifi_choose(void)
             s_kb_sel = 0;
             s_kb_set = 0;
             s_wifi_view = WIFI_KB;
+            app_meow_web_set_target(s_pass, sizeof(s_pass), NULL);
         }
         return;
     }
@@ -602,6 +605,8 @@ static void hold_tick(lv_timer_t *t)
 
 void app_meow_set_close(void)
 {
+    app_meow_web_clear_target();
+    app_meow_web_qr_close();
     s_req = 0;
     s_hold_btn = -1;
     s_hold_ms = 0;
@@ -708,6 +713,8 @@ void app_meow_set_on_key(bsp_btn_t btn, bsp_btn_ev_t ev)
             s_wifi_view = WIFI_LIST;
             s_hold_btn = -1;
             s_hold_ms = 0;
+            app_meow_web_clear_target();
+            app_meow_web_qr_close();
             paint();
             return;
         }
@@ -739,9 +746,14 @@ void app_meow_set_on_key(bsp_btn_t btn, bsp_btn_ev_t ev)
             s_req = 2;
             s_wifi_view = WIFI_LIST;
             s_hold_btn = -1;
-        } else if (r == 3 || r == 4) {
+            app_meow_web_clear_target();
+        } else if (r == 3) {
             s_wifi_view = WIFI_LIST;
             s_hold_btn = -1;
+            app_meow_web_clear_target();
+        } else if (r == 4) {
+            bsp_wifi_radio_resume();
+            app_meow_web_qr_open();
         }
         paint();
         return;

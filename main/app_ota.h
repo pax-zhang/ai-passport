@@ -18,7 +18,8 @@ typedef enum {
     APP_OTA_E_PARSE,
     APP_OTA_E_LOWBAT,
     APP_OTA_E_HASH,
-    APP_OTA_E_CANCEL
+    APP_OTA_E_CANCEL,
+    APP_OTA_E_SLOT
 } app_ota_err_t;
 
 void app_ota_init(void);
@@ -35,3 +36,6 @@ void app_ota_check(void);
 void app_ota_apply(void);
 void app_ota_skip(void);
 void app_ota_cancel(void);
+bool app_ota_can_self_update(void);
+bool app_ota_has_launcher(void);
+void app_ota_return_launcher(void);

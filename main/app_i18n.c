@@ -410,7 +410,7 @@ static const char *const EN[APP_STR_COUNT] = {
     "Note",
     "Used %s x%d",
     "Name",
-    "5 CJK / 10 letters  GO save  hold OK back",
+    "QR types CJK  GO save  hold OK back",
     "Kitten Run",
     "UP left  DOWN right  hold OK quit",
     "Match 3",
@@ -476,6 +476,17 @@ static const char *const EN[APP_STR_COUNT] = {
     "bad image",
     "New %s",
     "Items",
+    "use launcher",
+    "Reset? OK again",
+    "hold OK cancel",
+    "Backup",
+    "Restore",
+    "Restore? OK again",
+    "save copied",
+    "bad save",
+    "old save kept",
+    "Launcher",
+    "no launcher",
 };
 
 static const char *const ZH[APP_STR_COUNT] = {
@@ -886,7 +897,7 @@ static const char *const ZH[APP_STR_COUNT] = {
     "漂流瓶",
     "用 %s x%d",
     "名字",
-    "最多5个中文或10个字母  确定保存  长按返回",
+    "扫码用手机打中文  确定保存",
     "小猫快跑",
     "上左下右  长按确定结束",
     "三消",
@@ -952,6 +963,17 @@ static const char *const ZH[APP_STR_COUNT] = {
     "镜像校验失败",
     "新版本 %s",
     "道具",
+    "请用启动器安装",
+    "再按确定才重置",
+    "长按确定取消",
+    "备份",
+    "恢复",
+    "再按确定才恢复",
+    "存档已更新",
+    "存档无效",
+    "旧档仍保留",
+    "启动器",
+    "没有启动器",
 };
 
 static const char *const *const TAB[APP_LANG_N] = { EN, ZH };

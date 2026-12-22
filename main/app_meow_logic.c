@@ -1141,6 +1141,7 @@ bool app_meow_import(app_meow_t *p, const void *raw, size_t n)
     memset(p, 0, sizeof(*p));
     size_t head = n < APP_MEOW_VER2_SIZE ? n : APP_MEOW_VER2_SIZE;
     memcpy(p, b, head);
+    if (p->magic == APP_MEOW_MAGIC_TAMA) p->magic = APP_MEOW_MAGIC;
     if (p->magic != APP_MEOW_MAGIC) return false;
     {
         uint8_t src_ver = p->ver;
@@ -1771,4 +1772,44 @@ bool app_meow_souv_on(const app_meow_t *p, int id)
 {
     if (!p || id < 0 || id >= APP_MEOW_SOUV_N) return false;
     return (p->found & (uint16_t)(1u << id)) != 0;
+}
+
+bool app_meow_bak_pack(void *out, size_t n, const app_meow_t *p,
+                       int play, int rhy, int run, int mat)
+{
+    app_meow_bak_t b;
+
+    if (!out || !p || n < sizeof(b)) return false;
+    memset(&b, 0, sizeof(b));
+    b.magic = APP_MEOW_BAK_MAGIC;
+    b.ver = APP_MEOW_BAK_VER;
+    b.play = play;
+    b.rhy = rhy;
+    b.run = run;
+    b.mat = mat;
+    b.pet = *p;
+    memcpy(out, &b, sizeof(b));
+    return true;
+}
+
+bool app_meow_bak_unpack(app_meow_t *p, const void *raw, size_t n,
+                         int *play, int *rhy, int *run, int *mat)
+{
+    app_meow_bak_t b;
+    app_meow_t pet;
+
+    if (!p || !raw) return false;
+    if (n == sizeof(b)) {
+        memcpy(&b, raw, sizeof(b));
+        if (b.magic == APP_MEOW_BAK_MAGIC && b.ver == APP_MEOW_BAK_VER) {
+            if (!app_meow_import(&pet, &b.pet, sizeof(b.pet))) return false;
+            *p = pet;
+            if (play) *play = b.play < 0 ? 0 : b.play;
+            if (rhy) *rhy = b.rhy < 0 ? 0 : b.rhy;
+            if (run) *run = b.run < 0 ? 0 : b.run;
+            if (mat) *mat = b.mat < 0 ? 0 : b.mat;
+            return true;
+        }
+    }
+    return app_meow_import(p, raw, n);
 }

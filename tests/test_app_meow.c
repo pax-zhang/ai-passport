@@ -820,6 +820,37 @@ int main(void)
         assert(q9.trip_gain == 48);
     }
 
+    {
+        app_meow_t src, qt;
+        uint8_t raw[sizeof(app_meow_t)];
+        uint32_t tama = APP_MEOW_MAGIC_TAMA;
+
+        memcpy(&src, &pet, sizeof(src));
+        src.ver = APP_MEOW_VER9;
+        src.named = 1;
+        memcpy(src.name, "Pip", 4);
+        memcpy(raw, &src, sizeof(raw));
+        memcpy(raw, &tama, 4);
+        assert(app_meow_import(&qt, raw, offsetof(app_meow_t, name) +
+                               APP_MEOW_NAME_MAX_V9 + 1 + 2));
+        assert(qt.magic == APP_MEOW_MAGIC);
+        assert(strcmp(app_meow_name(&qt), "Pip") == 0);
+    }
+
+    {
+        uint8_t bak[sizeof(app_meow_bak_t)];
+        app_meow_t qb;
+        int play = 0, rhy = 0, run = 0, mat = 0;
+
+        app_meow_set_name(&pet, "Momo");
+        pet.named = 1;
+        assert(app_meow_bak_pack(bak, sizeof(bak), &pet, 12, 3, 4, 5));
+        assert(app_meow_bak_unpack(&qb, bak, sizeof(bak), &play, &rhy, &run, &mat));
+        assert(strcmp(app_meow_name(&qb), "Momo") == 0);
+        assert(play == 12 && rhy == 3 && run == 4 && mat == 5);
+        assert(!app_meow_bak_unpack(&qb, bak, 8, &play, &rhy, &run, &mat));
+    }
+
     pet.found = 0x7;
     pet.inv_n[APP_MEOW_G_ONIGIRI] = 3;
     pet.named = 1;

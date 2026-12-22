@@ -9,6 +9,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "mbedtls/sha256.h"
@@ -31,7 +32,6 @@ static const char *TAG = "ota";
 #define HDR_BUF  2048
 #define LOC_MAX  2048
 #define MIN_SOC  20
-#define SLOT_MAX 0x3F0000u
 #define GET_TO_MS 12000
 #define SLOW_MS   12000
 #define SLOW_MIN  16384
@@ -46,6 +46,43 @@ static volatile bool s_cancel;
 static bool s_checked;
 static TaskHandle_t s_task;
 static volatile int s_job;
+
+bool app_ota_has_launcher(void)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                    ESP_PARTITION_SUBTYPE_APP_FACTORY,
+                                    NULL) != NULL;
+}
+
+bool app_ota_can_self_update(void)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *o0;
+    const esp_partition_t *o1;
+
+    if (app_ota_has_launcher()) return false;
+    if (!run) return false;
+    if (run->subtype != ESP_PARTITION_SUBTYPE_APP_OTA_0 &&
+        run->subtype != ESP_PARTITION_SUBTYPE_APP_OTA_1) {
+        return false;
+    }
+    o0 = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                  ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+    o1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                  ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
+    if (!o0 || !o1) return false;
+    if (o0->address != 0x20000 || o1->address != 0x410000) return false;
+    return true;
+}
+
+void app_ota_return_launcher(void)
+{
+    const esp_partition_t *factory =
+        esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                 ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
+    if (factory) esp_ota_set_boot_partition(factory);
+    esp_restart();
+}
 
 static void load_skip(void)
 {
@@ -287,7 +324,7 @@ static int apply_one(const char *url, const esp_partition_t *part)
     if (!http_open_get(&cli, url)) return 1;
     s_prog = 1;
     content = esp_http_client_get_content_length(cli);
-    if (content > (int64_t)SLOT_MAX || (s_man.size && content > 0 &&
+    if (content > (int64_t)part->size || (s_man.size && content > 0 &&
                                         (uint32_t)content != s_man.size)) {
         ESP_LOGW(TAG, "bad length %d", (int)content);
         http_drop(&cli);
@@ -317,7 +354,7 @@ static int apply_one(const char *url, const esp_partition_t *part)
             goto next;
         }
         if (n == 0) break;
-        if ((uint32_t)(got + n) > SLOT_MAX) {
+        if ((uint32_t)(got + n) > part->size) {
             set_fail(APP_OTA_E_PARSE);
             goto fail;
         }
@@ -393,6 +430,10 @@ static void do_apply(void)
     s_prog = 0;
     s_cancel = false;
 
+    if (!app_ota_can_self_update()) {
+        set_fail(APP_OTA_E_SLOT);
+        return;
+    }
     if (!wifi_ok()) {
         set_fail(APP_OTA_E_WIFI);
         return;
@@ -408,7 +449,7 @@ static void do_apply(void)
     }
 
     part = esp_ota_get_next_update_partition(NULL);
-    if (!part) {
+    if (!part || (s_man.size && s_man.size > part->size)) {
         set_fail(APP_OTA_E_PARSE);
         return;
     }
@@ -471,13 +512,17 @@ void app_ota_init(void)
     load_skip();
     s_st = APP_OTA_IDLE;
     s_err = APP_OTA_E_NONE;
-    esp_ota_mark_app_valid_cancel_rollback();
+    /* 原厂双 OTA 才标 VALID。meta-pass 子固件保持待验证,重启回启动器。 */
+    if (app_ota_can_self_update()) {
+        esp_ota_mark_app_valid_cancel_rollback();
+    }
 }
 
 void app_ota_tick(bool allow_auto)
 {
     if (s_st == APP_OTA_CHECKING || s_st == APP_OTA_APPLYING) return;
     if (s_checked || !allow_auto) return;
+    if (!app_ota_can_self_update()) return;
     if (!wifi_ok()) return;
     s_checked = true;
     kick(1);
@@ -528,6 +573,10 @@ bool app_ota_prompt(void)
 void app_ota_check(void)
 {
     if (app_ota_busy()) return;
+    if (!app_ota_can_self_update()) {
+        set_fail(APP_OTA_E_SLOT);
+        return;
+    }
     bsp_wifi_radio_resume();
     s_checked = true;
     kick(1);
@@ -536,6 +585,10 @@ void app_ota_check(void)
 void app_ota_apply(void)
 {
     if (app_ota_busy()) return;
+    if (!app_ota_can_self_update()) {
+        set_fail(APP_OTA_E_SLOT);
+        return;
+    }
     if (s_st != APP_OTA_AVAILABLE) return;
     bsp_wifi_radio_resume();
     kick(2);

@@ -140,10 +140,13 @@ static app_meow_t s_pet;
 static bool s_ready;
 static uint32_t s_saved_sec;
 static bool s_dirty;
+static bool s_save_lock;
+static bool s_had_blob;
 static bool s_asleep;
 static uint32_t s_idle_ms;
 static uint32_t s_awake_ms;
 static bool s_wifi_wait;
+static bool s_qr_wait;
 static uint32_t s_still_ms;
 static uint32_t s_tick_ms = 250;
 static bool s_wake_skip;
@@ -169,6 +172,7 @@ static int s_play_run;
 static int s_rhy_best;
 static int s_run_best;
 static int s_mat_best;
+static int s_ask; /* 1 重置确认, 2 恢复确认 */
 static app_meow_rhy_t s_rhy;
 static app_meow_mat_t s_mat;
 static app_meow_run_t s_run;
@@ -245,28 +249,73 @@ static int now_hour(void)
     return tm.tm_hour;
 }
 
+static void save_hi(nvs_handle_t h)
+{
+    int32_t hi[4];
+
+    hi[0] = s_play_best;
+    hi[1] = s_rhy_best;
+    hi[2] = s_run_best;
+    hi[3] = s_mat_best;
+    nvs_set_blob(h, "meow_hi", hi, sizeof(hi));
+}
+
+static void load_hi(nvs_handle_t h)
+{
+    int32_t hi[4];
+    size_t n = sizeof(hi);
+
+    if (nvs_get_blob(h, "meow_hi", hi, &n) != ESP_OK || n != sizeof(hi)) return;
+    if (hi[0] > 0) s_play_best = hi[0];
+    if (hi[1] > 0) s_rhy_best = hi[1];
+    if (hi[2] > 0) s_run_best = hi[2];
+    if (hi[3] > 0) s_mat_best = hi[3];
+}
+
 static void save_nvs(void)
 {
     nvs_handle_t h;
+    if (s_save_lock) return;
     if (nvs_open("app", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_blob(h, "meow", &s_pet, sizeof(s_pet));
+    save_hi(h);
     nvs_commit(h);
     nvs_close(h);
     s_saved_sec = s_pet.last_sec;
     s_dirty = false;
 }
 
-static void load_nvs(void)
+static bool import_key(nvs_handle_t h, const char *key)
 {
-    app_meow_reset(&s_pet, now_sec(), (uint8_t)(now_sec() ^ 0x5Au));
-    nvs_handle_t h;
-    if (nvs_open("app", NVS_READONLY, &h) != ESP_OK) return;
     uint8_t raw[sizeof(app_meow_t)];
     size_t n = sizeof(raw);
-    if (nvs_get_blob(h, "meow", raw, &n) == ESP_OK) {
-        app_meow_import(&s_pet, raw, n);
+
+    if (nvs_get_blob(h, key, raw, &n) != ESP_OK) return false;
+    s_had_blob = true;
+    return app_meow_import(&s_pet, raw, n);
+}
+
+static void load_nvs(void)
+{
+    nvs_handle_t h;
+    bool ok = false;
+
+    s_save_lock = false;
+    s_had_blob = false;
+    app_meow_reset(&s_pet, now_sec(), (uint8_t)(now_sec() ^ 0x5Au));
+    if (nvs_open("app", NVS_READONLY, &h) != ESP_OK) return;
+    ok = import_key(h, "meow");
+    if (!ok) {
+        app_meow_reset(&s_pet, now_sec(), (uint8_t)(now_sec() ^ 0x5Au));
+        ok = import_key(h, "tama");
     }
+    load_hi(h);
     nvs_close(h);
+    if (!ok && s_had_blob) {
+        app_meow_reset(&s_pet, now_sec(), (uint8_t)(now_sec() ^ 0x5Au));
+        s_save_lock = true;
+        return;
+    }
     if (s_pet.named && !s_pet.name[0]) {
         app_meow_set_name(&s_pet, app_str(APP_STR_MEOW_SP1));
         s_dirty = true;
@@ -447,14 +496,18 @@ static const uint8_t HOME_ACT[HOME_N] = {
 static const int HOME_ICO[HOME_N] = {
     ICO_FEED, ICO_BATH, ICO_HEAL, ICO_LAMP
 };
-#define SET_N 10
+#define SET_N 13
 #define SET_NAME 1
 #define SET_BED 2
-#define SET_WIPE 9
+#define SET_BACKUP 9
+#define SET_RESTORE 10
+#define SET_WIPE 11
+#define SET_LAUNCH 12
 static const app_str_id_t SET_STR[SET_N] = {
     APP_STR_LANGUAGE, APP_STR_MEOW_NAME, APP_STR_PET_HOURS, APP_STR_WIFI,
     APP_STR_BLUETOOTH, APP_STR_DATETIME, APP_STR_SCREEN, APP_STR_SOUND,
-    APP_STR_UPDATE, APP_STR_MEOW_WIPE
+    APP_STR_UPDATE, APP_STR_MEOW_BACKUP, APP_STR_MEOW_RESTORE, APP_STR_MEOW_WIPE,
+    APP_STR_MEOW_LAUNCH
 };
 static const app_str_id_t BAG_CAT_STR[3] = {
     APP_STR_MEOW_IT_FOOD, APP_STR_MEOW_WEAR, APP_STR_MEOW_GEAR
@@ -521,7 +574,12 @@ static app_str_id_t stage_id(void);
 static int play_pad_w(void);
 static void draw_souv_ico(lv_layer_t *layer, int id, int x, int y, int sz);
 static void paint(void);
+static void flash(const char *s, int tone);
 static void name_from_web(void);
+static void radio_now(void);
+static void bak_from_web(void);
+static size_t bak_export(void *buf, size_t n);
+static bool bak_import(const void *buf, size_t n);
 
 static int pet_kind(void)
 {
@@ -2212,6 +2270,16 @@ static void stage_draw(lv_event_t *e)
         draw_txt(layer, bx + 24, by + 114, 192, 16, hint,
                  COL_WHITE, LV_TEXT_ALIGN_CENTER);
     }
+    if (s_ask) {
+        const char *ask = (s_ask == 2) ? app_str(APP_STR_MEOW_RESTORE_ASK)
+                                       : app_str(APP_STR_MEOW_WIPE_ASK);
+        rrect(layer, bx + 16, by + 88, 208, 52, 12, COL_FACE);
+        draw_txt(layer, bx + 24, by + 94, 192, 16, ask,
+                 COL_WHITE, LV_TEXT_ALIGN_CENTER);
+        draw_txt(layer, bx + 24, by + 114, 192, 16,
+                 app_str(APP_STR_MEOW_WIPE_HINT),
+                 COL_WHITE, LV_TEXT_ALIGN_CENTER);
+    }
     draw_alert_edge(layer, bx, by, LCD_W,
                     minigame() ? LCD_H : PAGE_H);
 }
@@ -2492,6 +2560,59 @@ static void kb_hold_tick(lv_timer_t *t)
     paint();
 }
 
+static void radio_now(void)
+{
+    if (!bsp_wifi_enabled()) return;
+    s_wifi_wait = false;
+    bsp_wifi_radio_resume();
+}
+
+static void qr_try_open(void)
+{
+    radio_now();
+    s_qr_wait = false;
+    app_meow_web_qr_open();
+}
+
+static size_t bak_export(void *buf, size_t n)
+{
+    if (!app_meow_bak_pack(buf, n, &s_pet, s_play_best, s_rhy_best,
+                           s_run_best, s_mat_best)) {
+        return 0;
+    }
+    return sizeof(app_meow_bak_t);
+}
+
+static bool bak_import(const void *buf, size_t n)
+{
+    app_meow_t pet;
+    int play = 0, rhy = 0, run = 0, mat = 0;
+
+    if (!app_meow_bak_unpack(&pet, buf, n, &play, &rhy, &run, &mat)) return false;
+    s_pet = pet;
+    s_play_best = play;
+    s_rhy_best = rhy;
+    s_run_best = run;
+    s_mat_best = mat;
+    s_save_lock = false;
+    s_dirty = true;
+    save_nvs();
+    return true;
+}
+
+static void bak_from_web(void)
+{
+    flash(app_str(APP_STR_MEOW_SAVE_OK), APP_TONE_CHIME);
+    paint();
+}
+
+static void bak_open(int mode)
+{
+    radio_now();
+    app_meow_web_set_save(mode, bak_export, bak_import, bak_from_web);
+    qr_try_open();
+}
+
 static void name_open(void)
 {
     s_name_edit = true;
@@ -2505,12 +2626,16 @@ static void name_open(void)
     s_kb_hold_btn = -1;
     s_kb_hold_ms = 0;
     if (!s_kb_hold_tm) s_kb_hold_tm = lv_timer_create(kb_hold_tick, 80, NULL);
+    radio_now();
+    app_meow_web_set_save(0, NULL, NULL, NULL);
     app_meow_web_set_target(s_name_buf, sizeof(s_name_buf), name_from_web);
 }
 
 static void name_close_web(void)
 {
+    s_qr_wait = false;
     app_meow_web_clear_target();
+    app_meow_web_set_save(0, NULL, NULL, NULL);
     app_meow_web_qr_close();
 }
 
@@ -2534,6 +2659,10 @@ static void name_commit(void)
 
 static void name_from_web(void)
 {
+    char clip[APP_MEOW_NAME_MAX + 1];
+
+    app_meow_name_copy(clip, sizeof(clip), s_name_buf);
+    memcpy(s_name_buf, clip, sizeof(clip));
     if (s_name_buf[0]) name_commit();
     paint();
 }
@@ -3277,22 +3406,30 @@ static void do_act(void)
             paint();
             return;
         }
+        if (s_sub == SET_BACKUP) {
+            bak_open(1);
+            paint();
+            return;
+        }
+        if (s_sub == SET_RESTORE) {
+            s_ask = 2;
+            flash(app_str(APP_STR_MEOW_RESTORE_ASK), APP_TONE_BEEP);
+            paint();
+            return;
+        }
         if (s_sub == SET_WIPE) {
-            uint8_t rng = (uint8_t)(s_pet.rng + 1);
-
-            app_meow_wipe(&s_pet, now_sec(), rng);
-            s_play_best = 0;
-            s_play_run = 0;
-            s_rhy_best = 0;
-            s_run_best = 0;
-            s_mat_best = 0;
-            s_trip_edit = false;
-            memset(s_trip_take, 0, sizeof(s_trip_take));
-            s_sel = TAB_HOME;
-            close_menu();
-            s_dirty = true;
-            save_nvs();
-            flash(app_str(APP_STR_MEOW_DEAD), APP_TONE_BEEP);
+            s_ask = 1;
+            flash(app_str(APP_STR_MEOW_WIPE_ASK), APP_TONE_BEEP);
+            paint();
+            return;
+        }
+        if (s_sub == SET_LAUNCH) {
+            if (!app_ota_has_launcher()) {
+                flash(app_str(APP_STR_MEOW_LAUNCH_NO), APP_TONE_BEEP);
+                return;
+            }
+            if (s_dirty) save_nvs();
+            app_ota_return_launcher();
             return;
         }
         paint();
@@ -3448,7 +3585,9 @@ static void do_act(void)
 static bool idle_hold(void)
 {
     if (minigame()) return true;
-    if (s_name_edit || app_meow_web_qr_visible()) return true;
+    if (s_name_edit || app_meow_web_qr_visible() || s_qr_wait || s_ask) {
+        return true;
+    }
     if (s_mode == MODE_LINK || app_meow_link_busy()) return true;
     if (s_flash_left > 0) return true;
     if (app_meow_set_open_now() || app_meow_set_busy()) return true;
@@ -3487,7 +3626,11 @@ static void on_tick(lv_timer_t *t)
         s_ready = true;
         s_want_back_hint = !back_hint_seen();
         sync_pet();
-        save_nvs();
+        if (s_save_lock) {
+            flash_for(app_str(APP_STR_MEOW_SAVE_HOLD), APP_TONE_BEEP, 12);
+        } else {
+            save_nvs();
+        }
     } else if (!s_name_edit) {
         uint8_t was = s_pet.sleeping;
         sync_pet();
@@ -3626,7 +3769,45 @@ void app_meow_on_key(bsp_btn_t btn, bsp_btn_ev_t ev)
 
     if (app_meow_web_qr_visible()) {
         app_meow_web_qr_key(btn, ev);
+        if (!app_meow_web_qr_visible()) {
+            app_meow_web_set_save(0, NULL, NULL, NULL);
+        }
         paint();
+        return;
+    }
+
+    if (s_ask) {
+        if (ev == BSP_BTN_LONG && btn == BSP_BTN_OK) {
+            s_ask = 0;
+            paint();
+            return;
+        }
+        if (ev == BSP_BTN_CLICK && btn == BSP_BTN_OK) {
+            int ask = s_ask;
+            s_ask = 0;
+            if (ask == 1) {
+                uint8_t rng = (uint8_t)(s_pet.rng + 1);
+
+                app_meow_wipe(&s_pet, now_sec(), rng);
+                s_play_best = 0;
+                s_play_run = 0;
+                s_rhy_best = 0;
+                s_run_best = 0;
+                s_mat_best = 0;
+                s_trip_edit = false;
+                memset(s_trip_take, 0, sizeof(s_trip_take));
+                s_sel = TAB_HOME;
+                close_menu();
+                s_save_lock = false;
+                s_dirty = true;
+                save_nvs();
+                flash(app_str(APP_STR_MEOW_DEAD), APP_TONE_BEEP);
+            } else if (ask == 2) {
+                bak_open(2);
+            }
+            paint();
+            return;
+        }
         return;
     }
 
@@ -3696,9 +3877,7 @@ void app_meow_on_key(bsp_btn_t btn, bsp_btn_ev_t ev)
             if (r == 3) name_cancel();
             else if (r == 2) name_commit();
             else if (r == 4) {
-                char url[36];
-                if (app_meow_web_url(url, sizeof(url))) app_meow_web_qr_open();
-                else flash_for(app_str(APP_STR_QR_NEED), APP_TONE_BEEP, 8);
+                qr_try_open();
             }
             paint();
         }
@@ -3808,6 +3987,11 @@ void app_meow_on_key(bsp_btn_t btn, bsp_btn_ev_t ev)
             if (s_mode == MODE_CARE && focused()) {
                 close_menu();
                 paint();
+                return;
+            }
+            if (s_mode == MODE_CARE && !focused() && app_ota_has_launcher()) {
+                if (s_dirty) save_nvs();
+                app_ota_return_launcher();
             }
             return;
         }

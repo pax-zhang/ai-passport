@@ -13,7 +13,7 @@ Pins and BSP limits stay in the [README](../README.md) and the [AI Hardware Deve
 | Action | Effect |
 | --- | --- |
 | Short `UP` / `DOWN` | Bottom tabs: Home / Bag / Game / Dex / Set. After OK, move among that page's actions. In the bag and dex, move among entries in the current category |
-| Short `OK` | Open the current tab. Inside: do the highlighted act. Home shortcuts (icons only): Feed / Bath / Heal / Light. The first three cycle usable goods in catalog order (Feed includes drinks, Bath includes sweep). A toast shows `Used rice ball x1` plus Full/Clean/Health/Mood deltas. Light works while the pet sleeps; opening Home at night starts on the lamp, and if the lights are still on it toasts **It's bedtime** each time you open Home. Settings has language, name, sleep hours, Wi-Fi, Bluetooth, clock, screen, sound, update, and Reset game (clears bag, finds, and scores; the pet is gone). Bag uses durable items by category. Game: UP/DOWN flips Catch Fish / Rhythm Master / Kitten Run / Match 3 / Bag Trip, OK starts; Bag Trip packs food then leaves. Minigames and a finished trip share one result page (rewards, one chime, screen on); OK leaves |
+| Short `OK` | Open the current tab. Inside: do the highlighted act. Home shortcuts (icons only): Feed / Bath / Heal / Light. The first three cycle usable goods in catalog order (Feed includes drinks, Bath includes sweep). A toast shows `Used rice ball x1` plus Full/Clean/Health/Mood deltas. Light works while the pet sleeps; opening Home at night starts on the lamp, and if the lights are still on it toasts **It's bedtime** each time you open Home. Settings has language, name, sleep hours, Wi-Fi, Bluetooth, clock, screen, sound, update, backup, restore, Reset game (OK twice; clears bag, finds, and scores; the pet is gone), and Launcher. Bag uses durable items by category. Game: UP/DOWN flips Catch Fish / Rhythm Master / Kitten Run / Match 3 / Bag Trip, OK starts; Bag Trip packs food then leaves. Minigames and a finished trip share one result page (rewards, one chime, screen on); OK leaves |
 | Long `OK` | Leave the tab's inner selection, leave a settings page, or leave the play minigame |
 | Long `UP` / `DOWN` | In the bag, switch Food / Meds / Gear; in the dex, switch Pets / Goals / Items / Finds; in Bag Trip, long UP removes one packed copy, long DOWN leaves. On a keyboard (name or Wi-Fi password), hold to keep moving and then jump a row |
 | Catch-fish | `UP` = left, `DOWN` = right |
@@ -119,25 +119,29 @@ Last tab. Always available, including on the egg and after the pet is gone.
 | Page | What it does |
 | --- | --- |
 | Language | English / 简体中文 (default), saved to NVS |
-| Name | Change the pet name (empty GO uses the default baby name; hold OK back). The name stays after every evolve |
+| Name | Change the pet name (empty GO uses the default baby name; hold OK back). The on-device keyboard is Latin only. Scan **QR**, open the LAN page on a phone, and type Chinese with the phone IME (same Wi-Fi). The name stays after every evolve |
 | Sleep hours | Pet bedtime and wake (OK +1 hour; same hour = no scheduled sleep) |
-| Wi-Fi | Power, auto-reconnect, scan, join (3-key password), forget |
+| Wi-Fi | Power, auto-reconnect, scan, join (3-key password or QR phone input), forget |
 | Bluetooth | Power, quiet, advertise, forget a bond |
 | Date & Time | NTP on/off (on by default, saved immediately) and server. With NTP off, dial year/month/day/hour/minute and **Set clock** |
 | Screen | Brightness 10–100%; auto-sleep never / 15 / 30 / 60 / 120 s |
 | Sound | Mute; volume 0–100% |
-| Update | Current and latest version; Check; Install after confirm. Downloads the **app** image from `latest.json` (`url`, not `*-factory.bin`). Wi-Fi also checks in the background and shows **OK install / DOWN later**. Pet NVS is kept. First USB flash of this partition table: `idf.py flash` (do not erase), or the release `*-factory.bin` at `0x0`. |
+| Backup | Scan QR and download `meow.bak` from the phone page. Same Wi-Fi required |
+| Restore | OK twice to confirm, then upload `meow.bak` from the phone page |
+| Update | Current and latest version; Check; Install after confirm. Downloads the **app** image from `latest.json` (`url`, not `*-factory.bin`). Wi-Fi also checks in the background and shows **OK install / DOWN later**. Pet NVS is kept. First USB flash of this partition table: `idf.py flash` (do not erase), or the release `*-keep-nvs.hex`. `*-factory.bin` at `0x0` pads NVS with `0xFF` and wipes the pet |
+| Reset game | OK arms, OK again wipes bag, finds, and scores; hold OK cancels |
+| Launcher | If meta-pass is in the factory partition, return to it. Hold OK on the home screen also returns. In-app Update is refused on that layout; install the app `.bin` into a slot at least as large as the image |
 
-State is stored in NVS (`app` / `meow` for the pet; the same `app` namespace for prefs; `ota_skip` remembers a deferred version).
+State is stored in NVS (`app` / `meow` for the pet; `meow_hi` for minigame best scores; a Tamagotchi `tama` / `TMA1` blob is imported once; the same `app` namespace for prefs; `ota_skip` remembers a deferred version). A failed import does not overwrite the old blob.
 
-Each demo has its own channel (`ota/channel`, this branch is `demo/meow`). Devices only fetch `ota/demo/meow/latest.json` from the `demo/meow` branch and refuse a manifest whose `channel` does not match. Tag `demo-meow-vX.Y.Z` (or run **Release firmware** on this branch) builds this image only and updates that JSON — other demos are left alone. The release has two bins: `FoloToy-AI-Passport-demo-meow.bin` (OTA app, what Settings → Update installs) and `FoloToy-AI-Passport-demo-meow-factory.bin` (full flash at `0x0`). Do not release on every commit.
+Each demo has its own channel (`ota/channel`, this branch is `demo/meow`). Devices only fetch `ota/demo/meow/latest.json` from the `demo/meow` branch and refuse a manifest whose `channel` does not match. Tag `demo-meow-vX.Y.Z` (or run **Release firmware** on this branch) builds this image only and updates that JSON — other demos are left alone. The release has three files: `FoloToy-AI-Passport-demo-meow.bin` (OTA app, what Settings → Update installs), `FoloToy-AI-Passport-demo-meow-factory.bin` (full flash at `0x0`, wipes NVS), and `FoloToy-AI-Passport-demo-meow-keep-nvs.hex` (USB flash that leaves NVS alone). Do not release on every commit. Flashing another firmware can overwrite NVS at `0x9000`; use Backup first.
 
 ## Idle sleep (device)
 
 This is device light sleep, not the pet’s bedtime. After the auto-sleep interval from Settings (or never, if that was 0):
 
 - backlight off, panel sleep, LVGL tick stopped
-- Wi-Fi and Bluetooth radios off; waking a key does **not** reconnect immediately. If the screen stays on for **30 s**, Wi-Fi resumes and reconnects to the saved network (opening Wi-Fi / Update still brings the radio up at once)
+- Wi-Fi and Bluetooth radios off; waking a key does **not** reconnect immediately. If the screen stays on for **30 s**, Wi-Fi resumes and reconnects to the saved network (opening Wi-Fi / Update / name QR / backup still brings the radio up at once). BLE stays off until Visit, Battle, or the Bluetooth page
 - GPIO0 wakes the CPU; a 30% / 10% call can also wake to beep
 
 While the menu is idle the UI paints at 1 Hz and the CPU floor drops to 40 MHz. Minigames restore 4 Hz / 80 MHz.
